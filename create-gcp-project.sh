@@ -70,6 +70,22 @@ validate_slug() {
   return 0
 }
 
+# Service account ids are 6-30 chars like slugs, so "<slug>-runner" breaks past a
+# 23-char slug. --sa-name wins; otherwise a long slug is cut to fit (no trailing hyphen).
+sa_name_for() {
+  local slug="$1"
+  if [ -n "$SA_NAME_FLAG" ]; then
+    echo "$SA_NAME_FLAG"
+    return
+  fi
+  local base="$slug"
+  if [ ${#base} -gt 23 ]; then
+    base="${base:0:23}"
+    while [ "${base%-}" != "$base" ]; do base="${base%-}"; done
+  fi
+  echo "${base}-runner"
+}
+
 command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
@@ -88,6 +104,7 @@ SKIP_GCP=false
 # Optional when running as a human with a single visible org (gcloud picks
 # the default).
 PARENT_FOLDER=""
+SA_NAME_FLAG=""            # explicit --sa-name override
 
 # Service flags (macOS bash 3.2 compatible -- no associative arrays)
 SVC_OPENAI=false
@@ -186,6 +203,9 @@ FLAGS:
                                   (SAs cannot create top-level projects). For a
                                   human with a single visible org gcloud picks
                                   the default; safe to leave unset.
+  --sa-name <id>                  Cloud Run runtime service account id
+                                  (6-30 chars). Default: <slug>-runner, with
+                                  the slug cut to 23 chars when longer.
 
 NOTES:
   - Existing interactive behavior is unchanged when --non-interactive is NOT set.
@@ -349,6 +369,11 @@ while [[ $# -gt 0 ]]; do
       PARENT_FOLDER="$2"
       shift
       ;;
+    --sa-name)
+      require_value "$1" "${2:-}"
+      SA_NAME_FLAG="$2"
+      shift
+      ;;
     *)
       echo "Unknown option: $1" >&2
       echo "Run with --help for usage." >&2
@@ -410,6 +435,12 @@ fi
 # key for the local-run flow). Interactive mode keeps the existing read prompt.
 if [ "$NON_INTERACTIVE" = true ] && [ -z "$DOWNLOAD_SA_KEY" ]; then
   DOWNLOAD_SA_KEY="yes"
+fi
+
+if [ -n "$SA_NAME_FLAG" ] && ! validate_slug "$SA_NAME_FLAG"; then
+  echo "ERROR: invalid --sa-name '$SA_NAME_FLAG'." >&2
+  echo "  Must be 6-30 chars, start with a letter, lowercase alphanumeric and hyphens only." >&2
+  exit 2
 fi
 
 # Validate non-interactive required flags up-front (before any side effects).
@@ -498,7 +529,7 @@ phase_1_interactive_setup() {
     print_green "Staging scripts: $([ "$INCLUDE_STAGING" = true ] && echo "yes" || echo "no")"
     print_green "GitHub repo: $([ "$CREATE_GITHUB" = true ] && echo "yes" || echo "no")"
 
-    SA_NAME="${PROJECT_SLUG}-runner"
+    SA_NAME="$(sa_name_for "$PROJECT_SLUG")"
     SA_EMAIL="${SA_NAME}@${PROJECT_SLUG}.iam.gserviceaccount.com"
     BACKEND_SERVICE="${PROJECT_SLUG}-backend"
     FRONTEND_SERVICE="${PROJECT_SLUG}-frontend"
@@ -628,7 +659,7 @@ phase_1_interactive_setup() {
   fi
 
   # --- Derived values ---
-  SA_NAME="${PROJECT_SLUG}-runner"
+  SA_NAME="$(sa_name_for "$PROJECT_SLUG")"
   SA_EMAIL="${SA_NAME}@${PROJECT_SLUG}.iam.gserviceaccount.com"
   BACKEND_SERVICE="${PROJECT_SLUG}-backend"
   FRONTEND_SERVICE="${PROJECT_SLUG}-frontend"
@@ -744,7 +775,7 @@ phase_2_gcp_setup() {
       1)
         PROJECT_SLUG="$suggested"
         # Update derived values
-        SA_NAME="${PROJECT_SLUG}-runner"
+        SA_NAME="$(sa_name_for "$PROJECT_SLUG")"
         SA_EMAIL="${SA_NAME}@${PROJECT_SLUG}.iam.gserviceaccount.com"
         BACKEND_SERVICE="${PROJECT_SLUG}-backend"
         FRONTEND_SERVICE="${PROJECT_SLUG}-frontend"
@@ -760,7 +791,7 @@ phase_2_gcp_setup() {
           fi
         done
         # Update derived values
-        SA_NAME="${PROJECT_SLUG}-runner"
+        SA_NAME="$(sa_name_for "$PROJECT_SLUG")"
         SA_EMAIL="${SA_NAME}@${PROJECT_SLUG}.iam.gserviceaccount.com"
         BACKEND_SERVICE="${PROJECT_SLUG}-backend"
         FRONTEND_SERVICE="${PROJECT_SLUG}-frontend"
